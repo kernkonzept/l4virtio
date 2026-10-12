@@ -192,6 +192,10 @@ public:
     Spi_transfer_req get_request()
     {
       Spi_transfer_req request;
+
+      if (L4_UNLIKELY(_req.left < sizeof(Spi_transfer_head)))
+        throw Bad_descriptor(this, Bad_descriptor::Bad_size);
+
       memcpy(&request.head, _req.pos, sizeof(Spi_transfer_head));
 
       // Check for a TX and/or RX buffer
@@ -224,6 +228,9 @@ public:
           request.rx_size = _req.left;
           next(_spi->mem_info(), &_req);
         }
+
+      if (L4_UNLIKELY(_req.left < sizeof(Spi_transfer_result)))
+        throw Bad_descriptor(this, Bad_descriptor::Bad_size);
 
       request.result = reinterpret_cast<Spi_transfer_result *>(_req.pos);
 
