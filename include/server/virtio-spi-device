@@ -160,6 +160,12 @@ public:
       : _q(q), _req_handler(hndlr), _spi(spi), _head(), _req()
     {}
 
+    /**
+     * Fetch the next request from the available ring.
+     *
+     * \throws Bad_avail_entry
+     * \throws Bad_descriptor
+     */
     bool init_queue()
     {
       auto r = _q->next_avail();
@@ -167,7 +173,8 @@ public:
       if (L4_UNLIKELY(!r))
         return false;
 
-      _head = start(_spi->mem_info(), r, &_req);
+      _head = r;
+      start(_spi->mem_info(), r, &_req);
 
       return true;
     }
@@ -189,9 +196,7 @@ public:
 
       // Check for a TX and/or RX buffer
       if (!next(_spi->mem_info(), &_req))
-        {
-          L4Re::throw_error(-L4_EIO, "Virtio SPI request too short");
-        }
+        throw Bad_descriptor(this, Bad_descriptor::Bad_size);
 
       if (current_flags().write())
         {
@@ -207,17 +212,13 @@ public:
 
       // Check for an RX buffer or request result buffer
       if (!next(_spi->mem_info(), &_req))
-        {
-          L4Re::throw_error(-L4_EIO, "Virtio SPI request too short");
-        }
+        throw Bad_descriptor(this, Bad_descriptor::Bad_size);
 
       if (has_more())
         {
           // This must be the RX buffer
           if (request.rx_buf || !current_flags().write())
-            {
-              L4Re::throw_error(-L4_EIO, "Bad Virtio SPI request");
-            }
+            throw Bad_descriptor(this, Bad_descriptor::Bad_flags);
 
           request.rx_buf = reinterpret_cast<l4_uint8_t *>(_req.pos);
           request.rx_size = _req.left;
@@ -234,38 +235,58 @@ public:
       if (!_q->ready())
         return;
 
-      if (!_head)
-        if (!init_queue())
-          return;
-
       using Consumed_entry =
         cxx::Pair<L4virtio::Svr::Virtqueue::Head_desc, l4_uint32_t>;
       std::vector<Consumed_entry> consumed;
+      bool failed = false;
 
       for (;;)
         {
-          auto r = get_request();
-          Spi_transfer_result res;
-          if (r.tx_buf && r.rx_buf && (r.tx_size != r.rx_size))
-            res = Spi_param_err;
-          else
-            res =
-              _req_handler->handle_transfer(r.head, r.tx_buf, r.rx_buf,
-                                            r.tx_size ? r.tx_size : r.rx_size);
-          r.set_result(res);
+          l4_uint32_t written = 0;
 
-          l4_uint32_t written = sizeof(Spi_transfer_result);
-          if (res == Spi_trans_ok)
-            written += r.rx_size;
+          try
+            {
+              if (!_head && !init_queue())
+                break;
+
+              auto r = get_request();
+              Spi_transfer_result res;
+              if (r.tx_buf && r.rx_buf && (r.tx_size != r.rx_size))
+                res = Spi_param_err;
+              else
+                res = _req_handler->handle_transfer(r.head, r.tx_buf, r.rx_buf,
+                                                    r.tx_size ? r.tx_size
+                                                              : r.rx_size);
+              r.set_result(res);
+
+              written = sizeof(Spi_transfer_result);
+              if (res == Spi_trans_ok)
+                written += r.rx_size;
+            }
+          catch (Bad_avail_entry const &)
+            {
+              // no active request, break out immediately
+              failed = true;
+              break;
+            }
+          catch (Bad_descriptor const &)
+            {
+              // we have an actively processed request, need to finish it first
+              failed = true;
+            }
 
           consumed.emplace_back(_head, written);
-          if (!init_queue())
+          _head = Virtqueue::Head_desc();
+
+          if (failed)
             break;
         }
 
-      _q->finish(consumed.begin(), consumed.end(), _spi);
+      if (!consumed.empty())
+        _q->finish(consumed.begin(), consumed.end(), _spi);
 
-      _head = Virtqueue::Head_desc();
+      if (failed)
+        _spi->device_error();
     }
 
     void reset()
