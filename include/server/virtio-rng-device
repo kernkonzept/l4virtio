@@ -9,6 +9,7 @@
 #pragma once
 
 #include <l4/re/error_helper>
+#include <l4/re/util/unique_cap>
 #include <l4/sys/cxx/ipc_epiface>
 
 #include <l4/l4virtio/server/virtio>
@@ -145,6 +146,7 @@ public:
     : L4virtio::Svr::Device(&_dev_config),
       _dev_config(L4VIRTIO_VENDOR_KK, L4VIRTIO_ID_RNG, Num_request_queues),
       _rnd(rnd),
+      _registry(registry),
       _host_irq(this),
       _request_processor(&_q, rnd, this)
   {
@@ -159,6 +161,9 @@ public:
     _dev_config.set_host_feature(L4VIRTIO_FEATURE_VERSION_1);
     _dev_config.reset_hdr();
   }
+
+  ~Virtio_rng()
+  { _registry->unregister_obj(&_host_irq); }
 
   void notify_queue(L4virtio::Svr::Virtqueue *)
   {
@@ -232,8 +237,8 @@ public:
 
   void register_single_driver_irq() override
   {
-    _notify_guest_irq = L4Re::chkcap
-      (server_iface()->template rcv_cap<L4::Irq>(0));
+    _notify_guest_irq = L4Re::Util::Unique_cap<L4::Irq>(
+      L4Re::chkcap(server_iface()->template rcv_cap<L4::Irq>(0)));
 
     L4Re::chksys(server_iface()->realloc_rcv_cap(0));
   }
@@ -242,9 +247,10 @@ public:
 private:
   L4virtio::Svr::Dev_config_t<L4virtio::Svr::No_custom_data>_dev_config;
   Random_state *_rnd;
+  L4::Registry_iface *_registry;
   L4virtio::Svr::Virtqueue _q;
   Host_irq _host_irq;
-  L4::Cap<L4::Irq> _notify_guest_irq;
+  L4Re::Util::Unique_cap<L4::Irq> _notify_guest_irq;
   Request_processor _request_processor;
 };
 
